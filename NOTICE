@@ -1,3 +1,12 @@
+This is an independent fork of Control Panel for Twitter by Jonny Buchanan
+(https://github.com/insin/control-panel-for-twitter), used under the MIT License.
+See LICENSE for the original copyright notice and license terms.
+
+It is not affiliated with, endorsed by, or produced by the original author or
+X Corp. X and Twitter are trademarks of their respective owner.
+
+----------------------------------------
+
 script.js includes the dedent() function from https://github.com/victornpb/tiny-dedent
 
 MIT License
