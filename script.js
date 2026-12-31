@@ -1,8 +1,11 @@
 void function() {
 
 const XMLHttpRequest_open = XMLHttpRequest.prototype.open
-XMLHttpRequest.prototype.open = function(method, url) {
-  if (!config.enabled) return XMLHttpRequest_open.apply(this, [method, url])
+XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+  if (!config.enabled) return XMLHttpRequest_open.apply(this, [method, url, ...rest])
+
+  // The URL can also be a URL object
+  url = String(url)
 
   if (config.sortReplies != 'relevant' && !userSortedReplies && url.includes('/TweetDetail?')) {
     try {
@@ -55,7 +58,7 @@ XMLHttpRequest.prototype.open = function(method, url) {
     }
   }
 
-  return XMLHttpRequest_open.apply(this, [method, url])
+  return XMLHttpRequest_open.apply(this, [method, url, ...rest])
 }
 
 const XMLHttpRequest_send = XMLHttpRequest.prototype.send
@@ -2717,6 +2720,52 @@ function getRenderedPagePath(fallbackPath) {
 }
 
 /**
+ * Re-checks pending getElement() calls, at most once per frame and only after
+ * the DOM has changed, so an element which never appears costs nothing while
+ * the page is idle.
+ */
+const domWaiter = (() => {
+  /** @type {Set<() => void>} */
+  let checks = new Set()
+
+  let observer = new MutationObserver(() => {
+    // One notification per frame is enough, the check sees all later changes
+    observer.disconnect()
+    requestAnimationFrame(runChecks)
+  })
+
+  function observe() {
+    observer.observe(document, {attributes: true, childList: true, subtree: true})
+  }
+
+  function runChecks() {
+    // Observe first, so changes made by code waiting on a check are seen
+    if (checks.size > 0) observe()
+    for (let check of [...checks]) {
+      try {
+        check()
+      } catch (e) {
+        checks.delete(check)
+        error('error waiting for element', e)
+      }
+    }
+    if (checks.size == 0) observer.disconnect()
+  }
+
+  return {
+    /** @param {() => void} check */
+    add(check) {
+      checks.add(check)
+      observe()
+    },
+    /** @param {() => void} check */
+    remove(check) {
+      checks.delete(check)
+    },
+  }
+})()
+
+/**
  * @param {string} selector
  * @param {{
  *   name?: string
@@ -2734,7 +2783,6 @@ function getElement(selector, {
 } = {}) {
   return new Promise((resolve) => {
     let startTime = Date.now()
-    let rafId
     let timeoutId
 
     function stop($element, reason) {
@@ -2744,9 +2792,7 @@ function getElement(selector, {
       else if (Date.now() > startTime) {
         log(`${name || selector} appeared after ${Date.now() - startTime}ms`)
       }
-      if (rafId) {
-        cancelAnimationFrame(rafId)
-      }
+      domWaiter.remove(queryElement)
       if (timeoutId) {
         clearTimeout(timeoutId)
       }
@@ -2760,19 +2806,17 @@ function getElement(selector, {
     function queryElement() {
       if (stopIf?.() === true) {
         stop(null, 'stopIf condition met')
-        return
+        return true
       }
 
       let $element = context.querySelector(selector)
       if ($element) {
         stop($element)
-      }
-      else {
-        rafId = requestAnimationFrame(queryElement)
+        return true
       }
     }
 
-    queryElement()
+    if (!queryElement()) domWaiter.add(queryElement)
   })
 }
 
@@ -3652,7 +3696,11 @@ const observeThemeMeta = (() => {
 
 //#region Page observers
 async function observeSidebar() {
-  let $primaryColumn = await getElement(Selectors.PRIMARY_COLUMN, {name: 'primary column'})
+  let $primaryColumn = await getElement(Selectors.PRIMARY_COLUMN, {
+    name: 'primary column',
+    stopIf: pageIsNot(currentPage),
+  })
+  if (!$primaryColumn) return
   let $sidebarContainer = $primaryColumn.parentElement
   observeElement($sidebarContainer, async () => {
     let $sidebar = /** @type {HTMLElement} */ ($sidebarContainer.querySelector(Selectors.SIDEBAR))
@@ -3668,7 +3716,9 @@ async function observeSidebar() {
     let $sidebarContents = await getElement('div[data-testid="sidebarColumn"] > div > div > div > div > div', {
       name: 'sidebar contents',
       context: $sidebarContainer,
+      stopIf: () => !$sidebar.isConnected,
     })
+    if (!$sidebarContents) return
     $sidebarContents.classList.add('SidebarContents')
 
     // Process blue checks in the sidebar search dropdown
@@ -3783,8 +3833,11 @@ function observeSideNavItems() {
 const observeSideNavTweetButton = (() => {
   /** @type {MutationObserver} */
   let observer
+  let setupId = 0
 
   return async function observeSideNavTweetButton() {
+    // Only the latest call should wait for the button
+    let currentSetupId = ++setupId
     if (observer) {
       observer.disconnect()
       observer = null
@@ -3795,7 +3848,9 @@ const observeSideNavTweetButton = (() => {
     // This element is updated when text is added or removed on resize
     let $buttonTextContainer = await getElement('a[data-testid="SideNav_NewTweet_Button"] span', {
       name: 'sidenav tweet button text container',
+      stopIf: () => currentSetupId != setupId || !config.enabled,
     })
+    if (!$buttonTextContainer) return
     observer = observeElement($buttonTextContainer, () => {
       if ($buttonTextContainer.childElementCount > 0) {
         let $buttonText = /** @type {HTMLElement} */ ($buttonTextContainer.querySelector('span > span'))
@@ -4232,9 +4287,14 @@ function checkReactNativeStylesheet() {
 
   let lastRulesCount = null
   let startTime = Date.now()
+  // Rules are inserted throughout the stylesheet, so track which we've checked
+  let checkedRules = new WeakSet()
 
   function findRules() {
     for (let rule of $style.sheet.cssRules) {
+      if (fontFamilyRule != null && filterBlurRule != null) break
+      if (checkedRules.has(rule)) continue
+      checkedRules.add(rule)
       if (!(rule instanceof CSSStyleRule)) continue
 
       if (fontFamilyRule == null &&
@@ -5316,11 +5376,12 @@ const configureCustomCss = (() => {
   let $style
 
   return function configureCustomCss() {
-    if (config.customCss) {
+    if (config.enabled && config.customCss) {
       $style ??= addStyle('custom')
       $style.textContent = config.customCss
     } else {
       $style?.remove()
+      $style = null
     }
   }
 })()
@@ -6222,10 +6283,10 @@ function onTimelineChange($timeline, page, options = {}) {
 
         if (config.twitterBlueChecks != 'ignore') {
           for (let $svg of $tweet.querySelectorAll(Selectors.VERIFIED_TICK)) {
-            let isBlueCheck = isBlueVerified($svg)
-            if (!isBlueCheck) continue
-
-            blueCheck($svg)
+            if (!$svg.classList.contains('cpft_blue_check')) {
+              if (!isBlueVerified($svg)) continue
+              blueCheck($svg)
+            }
 
             // Don't count a tweet as blue if the check is in a quoted tweet
             let userProfileLink = $svg.closest('a[role="link"]:not([href^="/i/status"])')
@@ -6359,7 +6420,7 @@ function onIndividualTweetTimelineChange($timeline, options) {
   /** @type {{$item: Element, hideItem?: boolean}[]} */
   let changes = []
   /** @type {import("./types").UserInfoObject} */
-  let userInfo = getUserInfo()
+  let userInfo = null
   /** @type {?HTMLElement} */
   let $focusedTweet
 
@@ -6457,6 +6518,7 @@ function onIndividualTweetTimelineChange($timeline, options) {
             !isUser) {
           itemType = `${tweetVerifiedType}_REPLY`
           if (config.hideTwitterBlueReplies) {
+            userInfo ??= getUserInfo()
             let user = userInfo[screenName]
             if (!user && config.debugLogTimelineStats) {
               log('hideTwitterBlueReplies: user info not found for', screenName)
@@ -6936,9 +6998,13 @@ function restoreLinkHeadline($tweet) {
     let headline = rest.join(' ')
     $link.lastElementChild?.classList.add('cpft_overlay_headline')
     $link.insertAdjacentHTML('beforeend', `<div class="cpft_link_headline ${fontFamilyRule?.selectorText?.replace('.', '') || 'cpft_font_family'}" hidden>
-      <div style="color: var(--cpft-text-secondary); margin-bottom: 2px;">${site}</div>
-      <div style="color: var(--cpft-text-primary)">${headline}</div>
+      <div style="color: var(--cpft-text-secondary); margin-bottom: 2px;"></div>
+      <div style="color: var(--cpft-text-primary)"></div>
     </div>`)
+    // These come from the linked site, so must not be parsed as HTML
+    let [$site, $headline] = $link.lastElementChild.children
+    $site.textContent = site
+    $headline.textContent = headline
     $link.dataset.headlineRestored = 'true'
   }
 }
@@ -8182,6 +8248,7 @@ function configChanged(changes) {
       configureFont()
       configureDynamicCss()
       configureThemeCss()
+      configureCustomCss()
       // Manually remove custom UI elements which clone existing elements, as
       // adding a hidden attribute won't hide them by default.
       document.querySelector('#cpftSeparatedTweetsTab')?.remove()

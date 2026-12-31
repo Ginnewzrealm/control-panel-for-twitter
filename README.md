@@ -31,4 +31,4 @@ See the [Privacy Policy](PRIVACY_POLICY.md).
 
 Original project copyright and license notices are retained in [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Base icon adapted from "Ibis icon" by [Delapouite](https://delapouite.com/) from [game-icons.net](https://game-icons.net), [CC 3.0 BY](https://creativecommons.org/licenses/by/3.0/). The wide-layout badge was added for this private fork.
+The extension icon is original artwork for this private fork. The Safari app icons are adapted from "Ibis icon" by [Delapouite](https://delapouite.com/) from [game-icons.net](https://game-icons.net), [CC 3.0 BY](https://creativecommons.org/licenses/by/3.0/).
